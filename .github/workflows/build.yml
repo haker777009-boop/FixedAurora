@@ -1,0 +1,139 @@
+name: Build Aurora v31 APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract Aurora project
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip
+          mkdir aurora-src
+          unzip -q Aurora-v31-Fixed-Verified.zip -d aurora-src
+          test -f aurora-src/aurora.html
+          test -f aurora-src/.github/workflows/build.yml
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Import HSK vocabulary
+        working-directory: aurora-src
+        run: python3 scripts/import_hsk_dataset.py
+
+      - name: Synchronize app files
+        working-directory: aurora-src
+        run: |
+          mkdir -p www/data www/assets
+          cp aurora.html index.html
+          cp aurora.html www/index.html
+          cp data/hsk3-6.js www/data/hsk3-6.js
+          cp data/hsk3-6.schema.json www/data/hsk3-6.schema.json
+          cp assets/pao.png www/assets/pao.png
+          cp assets/icon-foreground.png www/assets/icon-foreground.png
+          cp assets/icon-background.png www/assets/icon-background.png
+
+      - name: Run QA
+        working-directory: aurora-src
+        run: |
+          node scripts/qa.js
+          node scripts/runtime_check.js
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Prepare Capacitor
+        working-directory: aurora-src
+        run: |
+          cat > package.json <<'EOF'
+          {
+            "name": "aurora-chinese-learning",
+            "version": "31.0.0",
+            "private": true,
+            "scripts": {
+              "build": "echo Offline HTML app is ready"
+            }
+          }
+          EOF
+          cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "com.aurora.chinese",
+            "appName": "Aurora",
+            "webDir": "www",
+            "bundledWebRuntime": false,
+            "server": {
+              "androidScheme": "https"
+            }
+          }
+          EOF
+
+      - name: Install Capacitor
+        working-directory: aurora-src
+        run: |
+          npm install --no-audit --no-fund --save-exact \
+            @capacitor/core@6.2.1 \
+            @capacitor/cli@6.2.1 \
+            @capacitor/android@6.2.1 \
+            @capacitor/assets@3.0.5 \
+            @capacitor/haptics@6.0.3 \
+            @capacitor-community/text-to-speech@5.0.0
+
+      - name: Add Android platform
+        working-directory: aurora-src
+        run: npx cap add android
+
+      - name: Generate icons
+        working-directory: aurora-src
+        run: npx capacitor-assets generate --android
+
+      - name: Configure Android permissions
+        working-directory: aurora-src
+        run: |
+          MANIFEST=android/app/src/main/AndroidManifest.xml
+          sed -i '/<application/i\    <uses-permission android:name="android.permission.VIBRATE" />\
+              <queries>\
+                  <intent>\
+                      <action android:name="android.intent.action.TTS_SERVICE" />\
+                  </intent>\
+              </queries>' "$MANIFEST"
+
+      - name: Sync Android
+        working-directory: aurora-src
+        run: npx cap sync android
+
+      - name: Build APK
+        working-directory: aurora-src
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew --no-daemon --max-workers=2 --console=plain assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../Aurora.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aurora-APK
+          path: aurora-src/Aurora.apk
+          if-no-files-found: error
+          retention-days: 30
